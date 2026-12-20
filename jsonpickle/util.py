@@ -638,10 +638,10 @@ def loadclass(
 
     :param strict: If True, only classes registered via `classes` may be
         returned. The name is never resolved via an unrestricted global
-        import. This is for callers decoding untrusted input who passed
-        `classes` expecting it to act as an allowlist: by default (and for
-        backwards compatibility) `classes` is additive only, see
-        ``decode(classes_strict=...)``.
+        import. This is for callers decoding untrusted input who need
+        `classes` to act as a real allowlist: by default (and for
+        backwards compatibility) `classes` is additive only. See
+        `jsonpickle.Allow`, the public API for this.
     """
     # Check if the class exists in a caller-provided scope
     if classes:

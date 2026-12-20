@@ -26,7 +26,6 @@ def decode(
     reset: bool = True,
     safe: bool = True,
     classes: ClassesType | None = None,
-    classes_strict: bool = False,
     on_missing: MissingHandler = "ignore",
     handle_readonly: bool = False,
     handler_context: Any = None,
@@ -72,15 +71,8 @@ def decode(
             By default, `classes` is additive only: names not found there still
             fall back to an unrestricted global import, so `classes` does NOT
             act as an allowlist and does not make it safe to decode untrusted
-            input. Pass ``classes_strict=True`` if you need that restriction.
-
-    :param classes_strict: If set to ``True``, only the classes/functions supplied
-        via `classes` may be constructed or called; anything else encountered in
-        `obj`/`py/type`/`py/function`/`py/reduce` tags resolves to ``None`` (handled
-        like any other missing class, see `on_missing`) instead of being imported
-        from the global module scope. Defaults to ``False`` for backwards
-        compatibility. This is still not a sandbox: a safelisted class's own
-        `__reduce__`/`__setstate__` runs as normal, so only pass trusted classes.
+            input. Use the :class:`Allow` context manager if you need that
+            restriction.
 
     :param on_missing: If set to 'error', it will raise an error if the class it's
         decoding is not found. If set to 'warn', it will warn you in said case.
@@ -117,7 +109,6 @@ def decode(
         on_missing=on_missing,
         handle_readonly=handle_readonly,
         handler_context=handler_context,
-        classes_strict=classes_strict,
     )
     if handler_context is not None:
         context.handler_context = handler_context
@@ -128,6 +119,88 @@ def decode(
         # prevent garbage collection from occuring.
         context.reset()
     return result
+
+
+class Allow:
+    """Holds a fixed set of classes/functions as the only ones `decode()`
+    may construct or call, for calls made through it.
+
+    Unlike plain `classes=`, which is additive only (anything not listed
+    still falls back to an unrestricted global import), the classes and
+    functions passed to `Allow(...)` are a real allowlist: anything else
+    encountered in `py/object`/`py/type`/`py/function`/`py/reduce` tags
+    resolves to ``None`` (handled like any other missing class, see
+    `decode(on_missing=...)`) instead of being imported from the global
+    module scope.
+
+    Usage::
+
+        allow = jsonpickle.Allow(MyClass, OtherClass)
+        obj = allow.decode(untrusted_json)
+
+    An `Allow` instance holds no other state and nothing needs cleaning up
+    after use, so there is no need to scope it with a `with` block: build
+    one (e.g. as a module-level constant) and reuse it for as long as you
+    like. Each instance holds its own allowlist rather than toggling any
+    global or module-level flag, so concurrent `decode()` calls made
+    through a different `Allow` instance, or through plain `decode()`, are
+    unaffected.
+
+    This is still not a sandbox: a permitted class's own
+    `__reduce__`/`__setstate__` runs as normal once it is constructed, so
+    only pass classes/functions you trust.
+    """
+
+    def __init__(self, *classes: Any) -> None:
+        self._classes = classes
+
+    def decode(
+        self,
+        string: str,
+        keys: bool = True,
+        reset: bool = True,
+        safe: bool = True,
+        classes: ClassesType | None = None,
+        on_missing: MissingHandler = "ignore",
+        handle_readonly: bool = False,
+        handler_context: Any = None,
+    ) -> Any:
+        """Like `jsonpickle.decode`, restricted to this `Allow`'s classes.
+
+        :param classes: Not accepted here: raises `ValueError` if passed.
+            The classes/functions given to `Allow(...)` are already the
+            allowlist for every `decode()` call made through it, so a
+            second, separate `classes=` allowlist on the call itself would
+            leave two disconnected lists of what's permitted.
+
+        :param safe: Must stay ``True`` (the default): raises `ValueError`
+            if set to ``False``. The legacy ``py/repr`` deserialization
+            path that ``safe=False`` enables uses `eval()` directly and
+            does not consult `classes`/the allowlist at all, so allowing
+            it here would let it silently bypass `Allow`'s entire purpose.
+        """
+        if classes is not None:
+            raise ValueError(
+                "classes= cannot be passed to Allow.decode(): the classes "
+                "given to Allow(...) are already this call's allowlist."
+            )
+        if not safe:
+            raise ValueError(
+                "safe=False cannot be passed to Allow.decode(): it enables "
+                "the eval()-based py/repr path, which does not consult "
+                "the allowlist and would bypass Allow(...) entirely."
+            )
+        context = Unpickler(
+            keys=keys,
+            safe=safe,
+            on_missing=on_missing,
+            handle_readonly=handle_readonly,
+            handler_context=handler_context,
+            classes_strict=True,
+        )
+        return decode(
+            string, context=context, reset=reset, classes=list(self._classes)
+        )
 
 
 def _safe_hasattr(obj: Any, attr: str) -> bool:
